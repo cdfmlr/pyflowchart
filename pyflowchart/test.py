@@ -292,7 +292,8 @@ cond13=>condition: for (i, point) in enumerate(points)
 op73=>operation: (xi, yi) = point
 op75=>operation: li = 1
 cond78=>condition: for j in range(len(points))
-cond99=>operation: continue if  (j == i)
+cond99=>condition: if (j == i)
+sub103=>subroutine: continue
 op109=>operation: (xj, yj) = points[j]
 op111=>operation: li *= ((x - xj) / (xi - xj))
 op115=>operation: L += (yi * li)
@@ -309,7 +310,8 @@ cond13(yes)->op73
 op73->op75
 op75->cond78
 cond78(yes)->cond99
-cond99->op109
+cond99(yes)->sub103
+cond99(no)->op109
 op109->op111
 op111(left)->cond78
 cond78(no)->op115
@@ -1053,6 +1055,344 @@ def fn(a, b):
             cond_full, cond_simplified,
             msg="simplify=False should produce more condition nodes than simplify=True inside match-case bodies",
         )
+
+    def test_if_simplify_continue(self):
+        """One-line `if ...: continue` must stay a condition when simplify=True
+        so the `no` branch leads to the next statement and `continue` does not
+        fall through to it (issue #43).
+        """
+        code = '''
+for x in xs:
+    if bad(x):
+        continue
+    use(x)
+end()
+'''
+        expected = '''
+cond1=>condition: for x in xs
+cond2=>condition: if bad(x)
+sub3=>subroutine: continue
+sub4=>subroutine: use(x)
+sub5=>subroutine: end()
+
+cond1(yes)->cond2
+cond2(yes)->sub3
+cond2(no)->sub4
+sub4(left)->cond1
+cond1(no)->sub5
+'''
+        for simplify in (True, False):
+            got = Flowchart.from_code(code, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got, expected)
+            self.assertNotIn('continue if', got)
+
+    def test_if_simplify_break(self):
+        """One-line `if ...: break` must stay a condition when simplify=True
+        in both `for` and `while` loops (issue #43).
+        """
+        for_code = '''
+for x in xs:
+    if bad(x):
+        break
+    use(x)
+end()
+'''
+        expected_for = '''
+cond1=>condition: for x in xs
+cond2=>condition: if bad(x)
+sub3=>subroutine: break
+sub4=>subroutine: use(x)
+sub5=>subroutine: end()
+
+cond1(yes)->cond2
+cond2(yes)->sub3
+cond2(no)->sub4
+sub4(left)->cond1
+cond1(no)->sub5
+'''
+        while_code = '''
+while running():
+    if stop():
+        break
+    work()
+done()
+'''
+        expected_while = '''
+cond1=>condition: while running()
+cond2=>condition: if stop()
+sub3=>subroutine: break
+sub4=>subroutine: work()
+sub5=>subroutine: done()
+
+cond1(yes)->cond2
+cond2(yes)->sub3
+cond2(no)->sub4
+sub4(left)->cond1
+cond1(no)->sub5
+'''
+        for simplify in (True, False):
+            got_for = Flowchart.from_code(for_code, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_for, expected_for)
+            self.assertNotIn('break if', got_for)
+
+            got_while = Flowchart.from_code(while_code, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_while, expected_while)
+            self.assertNotIn('break if', got_while)
+
+    def test_if_simplify_raise(self):
+        """One-line `if ...: raise` must stay a condition when simplify=True
+        both inside a function, at top level, and as a bare re-raise (issue #43).
+        """
+        func_code = '''
+def check(x):
+    if bad(x):
+        raise ValueError(x)
+    return x
+'''
+        expected_func = '''
+st1=>start: start check
+io2=>inputoutput: input: x
+cond3=>condition: if bad(x)
+sub4=>subroutine: raise ValueError(x)
+io5=>inputoutput: output: x
+e6=>end: end function return
+
+st1->io2
+io2->cond3
+cond3(yes)->sub4
+cond3(no)->io5
+io5->e6
+'''
+        top_code = '''
+if bad(x):
+    raise ValueError(x)
+use(x)
+'''
+        expected_top = '''
+cond1=>condition: if bad(x)
+sub2=>subroutine: raise ValueError(x)
+sub3=>subroutine: use(x)
+
+cond1(yes)->sub2
+cond1(no)->sub3
+'''
+        reraise_code = '''
+try:
+    risky()
+except ValueError:
+    if fatal():
+        raise
+    recover()
+'''
+        expected_reraise = '''
+sub1=>subroutine: risky()
+cond2=>condition: exception raised?
+cond3=>condition: except ValueError
+cond4=>condition: if fatal()
+sub5=>subroutine: raise
+sub6=>subroutine: recover()
+
+sub1->cond2
+cond2(yes)->cond3
+cond3(yes)->cond4
+cond4(yes)->sub5
+cond4(no)->sub6
+'''
+        last_stmt_code = '''
+def validate(x):
+    if bad(x):
+        raise ValueError(x)
+'''
+        expected_last_stmt = '''
+st1=>start: start validate
+io2=>inputoutput: input: x
+cond3=>condition: if bad(x)
+sub4=>subroutine: raise ValueError(x)
+e5=>end: end validate
+
+st1->io2
+io2->cond3
+cond3(yes)->sub4
+cond3(no)->e5
+'''
+        for simplify in (True, False):
+            got_func = Flowchart.from_code(func_code, field='check', inner=False, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_func, expected_func)
+            self.assertNotIn('raise ValueError(x) if', got_func)
+
+            got_top = Flowchart.from_code(top_code, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_top, expected_top)
+            self.assertNotIn('raise ValueError(x) if', got_top)
+
+            got_reraise = Flowchart.from_code(reraise_code, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_reraise, expected_reraise)
+            self.assertNotIn('raise if', got_reraise)
+
+            got_last = Flowchart.from_code(last_stmt_code, field='validate', inner=False, simplify=simplify).flowchart()
+            self.assertEqualFlowchart(got_last, expected_last_stmt)
+            self.assertNotIn('raise ValueError(x) if', got_last)
+
+    def test_if_simplify_mixed_and_elif_control_flow(self):
+        """Control-flow bodies in `elif` or nested `if` are not simplified,
+        while normal one-line `if` bodies still simplify when simplify=True.
+        """
+        code = '''
+for x in xs:
+    if skip(x):
+        continue
+    elif abort(x):
+        break
+    if verbose:
+        print(x)
+    use(x)
+'''
+        expected_simplified = '''
+cond1=>condition: for x in xs
+cond2=>condition: if skip(x)
+sub3=>subroutine: continue
+cond4=>condition: if abort(x)
+sub5=>subroutine: break
+cond6=>operation: print(x) if verbose
+sub7=>subroutine: use(x)
+
+cond1(yes)->cond2
+cond2(yes)->sub3
+cond2(no)->cond4
+cond4(yes)->sub5
+cond4(no)->cond6
+cond6->sub7
+sub7(left)->cond1
+'''
+        got = Flowchart.from_code(code, simplify=True).flowchart()
+        self.assertEqualFlowchart(got, expected_simplified)
+
+        nested_code = '''
+for x in xs:
+    if outer(x):
+        if inner(x):
+            break
+    use(x)
+'''
+        expected_nested = '''
+cond1=>condition: for x in xs
+cond2=>condition: if outer(x)
+cond3=>condition: if inner(x)
+sub4=>subroutine: break
+sub5=>subroutine: use(x)
+
+cond1(yes)->cond2
+cond2(yes)->cond3
+cond3(yes)->sub4
+cond3(no)->sub5
+sub5(left)->cond1
+cond2(no)->sub5
+'''
+        got_nested = Flowchart.from_code(nested_code, simplify=True).flowchart()
+        self.assertEqualFlowchart(got_nested, expected_nested)
+
+        align_code = '''
+for x in xs:
+    if bad1(x):
+        continue
+    if bad2(x):
+        break
+    use(x)
+'''
+        got_align = Flowchart.from_code(align_code, simplify=True, conds_align=True).flowchart()
+        expected_align = '''
+cond1=>condition: for x in xs
+cond2(align-next=no)=>condition: if bad1(x)
+sub3=>subroutine: continue
+cond4=>condition: if bad2(x)
+sub5=>subroutine: break
+sub6=>subroutine: use(x)
+
+cond1(yes)->cond2
+cond2(yes)->sub3
+cond2(no)->cond4
+cond4(yes)->sub5
+cond4(no)->sub6
+sub6(left)->cond1
+'''
+        self.assertEqualFlowchart(got_align, expected_align)
+
+    def test_if_simplify_return_and_yield(self):
+        """`if ...: return` stays a condition while `if ...: yield` still simplifies."""
+        ret_code = '''
+def fn(x):
+    if bad(x):
+        return
+    use(x)
+'''
+        expected_ret = '''
+st1=>start: start fn
+io2=>inputoutput: input: x
+cond3=>condition: if bad(x)
+e4=>end: end function return
+sub5=>subroutine: use(x)
+e6=>end: end fn
+
+st1->io2
+io2->cond3
+cond3(yes)->e4
+cond3(no)->sub5
+sub5->e6
+'''
+        got_ret = Flowchart.from_code(ret_code, field='fn', inner=False, simplify=True).flowchart()
+        self.assertEqualFlowchart(got_ret, expected_ret)
+
+        yield_code = '''
+def gen(xs):
+    for x in xs:
+        if good(x):
+            yield x
+        use(x)
+'''
+        expected_yield = '''
+st1=>start: start gen
+io2=>inputoutput: input: xs
+cond3=>condition: for x in xs
+cond4=>operation: output: yield x if good(x)
+sub5=>subroutine: use(x)
+e6=>end: end gen
+
+st1->io2
+io2->cond3
+cond3(yes)->cond4
+cond4->sub5
+sub5(left)->cond3
+cond3(no)->e6
+'''
+        got_yield = Flowchart.from_code(yield_code, field='gen', inner=False, simplify=True).flowchart()
+        self.assertEqualFlowchart(got_yield, expected_yield)
+
+    def test_match_case_inlineable_control_flow(self):
+        """MatchCase.inlineable() must be False for break/continue/raise and
+        True for normal one-line statements.
+        """
+        if sys.version_info < (3, 10):
+            warnings.warn("match case inlineable test requires python >= 3.10")
+            return
+
+        code = '''
+for x in xs:
+    match x:
+        case 0:
+            continue
+        case 1:
+            break
+        case 2:
+            raise ValueError(x)
+        case 3:
+            handle(x)
+'''
+        tree = ast.parse(code)
+        match_ast = tree.body[0].body[0]
+        match_node = Match(match_ast)
+        self.assertFalse(match_node.cases[0].inlineable())
+        self.assertFalse(match_node.cases[1].inlineable())
+        self.assertFalse(match_node.cases[2].inlineable())
+        self.assertTrue(match_node.cases[3].inlineable())
 
 
 if __name__ == '__main__':

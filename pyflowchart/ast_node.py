@@ -336,6 +336,7 @@ class IfCondition(AstConditionNode):
                             isinstance(conn_yes.next_node.sub, Node) and \
                             not isinstance(conn_yes.next_node.sub, NodesGroup) and \
                             not isinstance(conn_yes.next_node.sub, ConditionNode) and \
+                            not isinstance(conn_yes.next_node.sub, BreakContinueSubroutine) and \
                             not conn_yes.next_node.sub.connections
         except Exception as e:
             print(e)
@@ -733,6 +734,7 @@ class MatchCase(NodesGroup, AstNode):
                             isinstance(conn_yes.next_node.sub, Node) and \
                             not isinstance(conn_yes.next_node.sub, NodesGroup) and \
                             not isinstance(conn_yes.next_node.sub, ConditionNode) and \
+                            not isinstance(conn_yes.next_node.sub, BreakContinueSubroutine) and \
                             not conn_yes.next_node.sub.connections
         except Exception:
             # print(e)
